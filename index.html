@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Yüksel IPTV Player</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23cba6f7' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><rect x='2' y='7' width='20' height='15' rx='2' ry='2'></rect><polyline points='17 2 12 7 7 2'></polyline></svg>">
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+    <script src="https://www.gstatic.com/cv/js/sender/v1/cast_sender.js?loadCastFramework=1"></script>
+    <style>
+        /* Kaydırma çubuğu özelleştirmeleri */
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: #1e1e2e; }
+        ::-webkit-scrollbar-thumb { background: #45475a; border-radius: 3px; }
+        ::-webkit-scrollbar-thumb:hover { background: #585b70; }
+        #left-sidebar, #right-sidebar { overscroll-behavior: contain; }
+        .player-shell { transition: all 300ms ease; }
+        .player-shell.is-expanded {
+            width: 100%;
+            max-width: none;
+            height: 100%;
+            max-height: none;
+            aspect-ratio: auto;
+            border-radius: 0;
+            border: none;
+        }
+    </style>
+</head>
+<body class="bg-[#11111b] text-[#cdd6f4] h-screen flex flex-col overflow-hidden font-sans">
+
+    <header class="bg-[#181825] border-b border-[#313244] px-3 py-3 flex justify-between items-center z-40 relative">
+        <div class="flex items-center space-x-2">
+            <button id="btn-toggle-left" aria-label="Oynatma listeleri menüsünü aç/kapat" class="p-3 hover:bg-[#313244] rounded text-[#a6adc8] transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#cba6f7]">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"/></svg>
+            </button>
+            <h1 class="text-base sm:text-lg font-bold tracking-wider text-[#cba6f7] flex items-center gap-2">
+                <span aria-hidden="true">📺</span> <span class="hidden sm:inline">Yüksel IPTV Player</span>
+            </h1>
+        </div>
+        <div class="flex items-center gap-2 sm:gap-4 flex-1 justify-end">
+            <div class="text-[11px] sm:text-sm text-[#a6adc8] truncate max-w-[130px] sm:max-w-md text-right" id="current-stream-title">Yayın Seçilmedi</div>
+            <google-cast-launcher aria-label="Chromecast bağlantısı" style="width: 28px; height: 28px; cursor: pointer; --connected-color: #cba6f7; --disconnected-color: #a6adc8; flex-shrink: 0;"></google-cast-launcher>
+            <button id="btn-toggle-right" aria-label="Kanallar menüsünü aç/kapat" class="p-3 hover:bg-[#313244] rounded text-[#a6adc8] transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#cba6f7]">
+                <svg class="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h8m-8 6h16"/></svg>
+            </button>
+        </div>
+    </header>
+
+    <main class="flex-1 flex relative overflow-hidden w-full">
+        <div id="mobile-backdrop" class="absolute inset-0 bg-black/70 z-20 hidden md:hidden backdrop-blur-sm transition-opacity"></div>
+
+        <aside id="left-sidebar" class="w-[85%] max-w-[320px] sm:w-80 bg-[#181825] border-r border-[#313244] flex flex-col transition-all duration-300 absolute md:relative z-30 h-full left-0 -translate-x-full md:translate-x-0">
+            <div class="p-4 border-b border-[#313244] space-y-4">
+                <h2 class="text-md font-semibold text-[#f5c2e7]">Yeni Oynatma Listesi Ekle</h2>
+                <div class="space-y-2 text-xs">
+                    <label for="playlist-name" class="sr-only">Playlist adı</label>
+                    <input type="text" id="playlist-name" placeholder="Playlist adı (ör. Yerli TV)" class="w-full bg-[#11111b] border border-[#313244] rounded p-2 text-white outline-none focus-visible:ring-2 focus-visible:ring-[#cba6f7] focus:border-[#cba6f7]">
+                    <label class="block w-full bg-[#313244] hover:bg-[#45475a] text-center rounded p-2 cursor-pointer text-white font-medium focus-within:ring-2 focus-within:ring-[#cba6f7]">
+                        📁 Lokal Dosya Seç
+                        <input type="file" id="playlist-file" class="hidden" accept=".m3u,.m3u8,.txt">
+                    </label>
+                    <p class="w-full text-center text-[#a6adc8] text-xs uppercase tracking-[0.2em] mt-2 mb-2">veya</p>
+                    <label for="playlist-url" class="sr-only">M3U URL adresi</label>
+                    <input type="text" id="playlist-url" placeholder="M3U URL adresi girin" class="w-full bg-[#11111b] border border-[#313244] rounded p-2 text-white outline-none focus-visible:ring-2 focus-visible:ring-[#cba6f7] focus:border-[#cba6f7]">
+                    <button id="btn-add-playlist" class="w-full bg-[#cba6f7] text-[#11111b] font-bold py-2 rounded hover:bg-[#f5c2e7] transition disabled:opacity-60 disabled:cursor-not-allowed focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-[#181825] focus-visible:ring-[#cba6f7] flex items-center justify-center gap-2" disabled>Kaydet</button>
+                </div>
+            </div>
+            <div class="flex-1 flex flex-col overflow-hidden">
+                <div class="p-4 pb-3">
+                    <h2 class="text-md font-semibold text-[#f5c2e7]">Oynatma Listelerim</h2>
+                </div>
+                <div class="flex-1 overflow-y-auto px-4 pb-4 space-y-2" id="saved-playlists"></div>
+            </div>
+        </aside>
+
+        <section id="player-stage" class="flex-1 bg-[#11111b] flex items-center justify-center relative p-0 sm:p-4 transition-all duration-300 min-w-0">
+            <div id="player-shell" class="player-shell w-full max-w-4xl aspect-video bg-black rounded-lg overflow-hidden border border-[#313244] relative group">
+    
+                <div id="welcome-screen" class="absolute inset-0 flex flex-col items-center justify-center bg-[#11111b] z-20">
+                    <div class="text-6xl mb-4 opacity-70 animate-bounce" style="animation-duration: 2s;">📺</div>
+                    <h2 class="text-xl md:text-2xl font-bold text-[#cba6f7] mb-2 text-center px-4">İzlemeye Hazır!</h2>
+                    <p class="text-sm text-[#a6adc8] text-center max-w-sm px-4">
+                        Başlamak için sol menüden bir oynatma listesi ekleyin veya sağ menüden bir kanal seçin.
+                    </p>
+                </div>
+                <video id="video-player" class="w-full h-full" controls autoplay></video>
+                <div id="player-overlay" class="absolute inset-0 flex items-center justify-center bg-black/80 text-[#a6adc8] text-sm pointer-events-none hidden"></div>
+                <div id="cast-controls" class="absolute bottom-0 left-0 right-0 p-3 bg-gradient-to-t from-black/90 via-black/70 to-transparent hidden">
+                    <div class="flex items-center gap-2 rounded-xl border border-white/10 bg-black/35 px-3 py-2 backdrop-blur-md">
+                        <button id="btn-cast-rewind" aria-label="10 saniye geri sar" class="h-11 w-11 rounded-full bg-white/10 text-[#cdd6f4] hover:bg-white/20 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#89b4fa]">⏪</button>
+                        <button id="btn-cast-playpause" aria-label="Oynat veya duraklat" class="h-12 w-12 rounded-full bg-[#89b4fa] text-[#11111b] font-semibold hover:brightness-110 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-black focus-visible:ring-[#89b4fa]">⏸️</button>
+                        <button id="btn-cast-forward" aria-label="30 saniye ileri sar" class="h-11 w-11 rounded-full bg-white/10 text-[#cdd6f4] hover:bg-white/20 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#89b4fa]">⏩</button>
+                        <div class="ml-2 flex-1">
+                            <div id="cast-progress-bar" role="slider" aria-label="Yayın ilerlemesi" tabindex="0" class="h-1.5 w-full cursor-pointer overflow-hidden rounded-full bg-white/15 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#89b4fa]">
+                                <div id="cast-progress" class="h-full w-0 rounded-full bg-[#89b4fa] transition-all duration-300"></div>
+                            </div>
+                            <div class="mt-1 flex items-center justify-between text-[11px] text-[#a6adc8]">
+                                <span id="cast-current-time">00:00</span>
+                                <span id="cast-duration">00:00</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <aside id="right-sidebar" class="w-[85%] max-w-[320px] sm:w-80 bg-[#181825] border-l border-[#313244] flex flex-col transition-all duration-300 absolute md:relative z-30 h-full right-0 translate-x-full md:translate-x-0 min-h-0">
+            <div class="p-4 border-b border-[#313244] space-y-3 flex-shrink-0">
+                <div class="flex justify-between items-center">
+                    <h2 class="text-md font-semibold text-[#89b4fa]">Kategoriler</h2>
+                    <span id="channel-count" class="text-xs bg-[#313244] px-2 py-1 rounded text-[#a6adc8]">0 Kategori</span>
+                </div>
+                <input type="text" id="search-channel" placeholder="Kanal ara..." aria-label="Kanal ara" class="w-full bg-[#11111b] border border-[#313244] text-sm rounded p-2 text-white outline-none focus-visible:ring-2 focus-visible:ring-[#89b4fa] focus:border-[#89b4fa]">
+            </div>
+            <div id="category-list" class="flex-1 overflow-y-auto p-2 space-y-1 min-h-0"></div>
+            <div id="channel-panel" class="hidden flex flex-col h-full min-h-0">
+                <div class="p-2 border-b border-[#313244] flex-shrink-0">
+                    <button id="btn-back-categories" class="w-full text-left text-sm text-[#89b4fa] hover:text-[#cdd6f4] flex items-center gap-2 py-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#89b4fa] rounded">← Kategorilere dön</button>
+                </div>
+                <div id="channel-list" class="flex-1 overflow-y-auto p-2 space-y-1 min-h-0"></div>
+            </div>
+        </aside>
+    </main>
+
+    <div id="toast" role="status" aria-live="polite" class="fixed bottom-4 left-4 bg-[#313244] text-[#cdd6f4] px-4 py-2 rounded-lg shadow-lg border border-[#45475a] opacity-0 pointer-events-none transition-opacity duration-300 z-50 text-sm"></div>
+
+    <dialog id="app-dialog" class="bg-transparent p-0 backdrop:bg-black/60 backdrop:backdrop-blur-sm">
+        <form method="dialog" id="app-dialog-form" class="w-[90vw] max-w-sm bg-[#181825] border border-[#313244] rounded-xl shadow-2xl p-5 text-[#cdd6f4]">
+            <h3 id="app-dialog-title" class="text-base font-semibold text-[#cba6f7] mb-3">Başlık</h3>
+            <p id="app-dialog-message" class="text-sm text-[#a6adc8] mb-3 hidden"></p>
+            <label for="app-dialog-input" class="sr-only">Değer</label>
+            <input type="text" id="app-dialog-input" class="w-full bg-[#11111b] border border-[#313244] rounded p-2 text-white outline-none focus-visible:ring-2 focus-visible:ring-[#cba6f7] focus:border-[#cba6f7] mb-4 hidden">
+            <div class="flex justify-end gap-2">
+                <button type="button" id="app-dialog-cancel" class="px-4 py-2 rounded bg-[#313244] hover:bg-[#45475a] text-sm text-[#cdd6f4] transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#cba6f7]">İptal</button>
+                <button type="submit" id="app-dialog-confirm" class="px-4 py-2 rounded bg-[#cba6f7] hover:bg-[#f5c2e7] text-sm font-semibold text-[#11111b] transition focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-[#181825] focus-visible:ring-[#cba6f7]">Tamam</button>
+            </div>
+        </form>
+    </dialog>
+
+    <script src="app.js"></script>
+</body>
+</html>
