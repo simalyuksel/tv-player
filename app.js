@@ -10,6 +10,60 @@ let activeChannels = [];
 let categories = new Set();
 let hlsPlayer = null;
 let selectedCategory = '';
+let selectedContentType = '';
+let selectedSeries = '';
+let selectedSeason = '';
+
+// Yayın URL'sindeki /live/, /movie/, /series/ segmentlerine göre içerik türü tespiti
+const CONTENT_TYPE_META = {
+    live: { label: 'Canlı Yayın', icon: '🔴' },
+    movie: { label: 'Film', icon: '🎬' },
+    series: { label: 'Dizi', icon: '📺' },
+    other: { label: 'Diğer', icon: '📦' }
+};
+const CONTENT_TYPE_ORDER = ['live', 'movie', 'series', 'other'];
+
+function detectContentType(url) {
+    const lower = String(url || '').toLowerCase();
+    if (/\/live\//.test(lower)) return 'live';
+    if (/\/movie\//.test(lower)) return 'movie';
+    if (/\/series\//.test(lower)) return 'series';
+    return 'other';
+}
+
+// tvg-name içindeki "... S4 E143" / "S04E143" gibi sezon/bölüm kalıbını ayrıştırır.
+// Başında "TR:" gibi kısa bir dil/ülke etiketi olabilir, o kısmı diziye dahil etmez.
+function parseSeriesInfo(title) {
+    const raw = String(title || '').trim();
+    const match = raw.match(/^(?:[A-Za-z]{1,4}\s*:\s*)?(.+?)\s+S(\d{1,3})\s*E(\d{1,4})\b/i);
+    if (!match) return null;
+    const seriesName = match[1].trim();
+    if (!seriesName) return null;
+    return {
+        seriesName,
+        season: parseInt(match[2], 10),
+        episode: parseInt(match[3], 10)
+    };
+}
+
+// Eski kaydedilmiş kanallarda contentType/seriesName gibi alanlar eksik olabilir; tamamlar.
+function ensureChannelMeta(ch) {
+    const contentType = ch.contentType || detectContentType(ch.url);
+    if (contentType !== 'series') {
+        return { ...ch, contentType };
+    }
+    if (ch.seriesName !== undefined) {
+        return { ...ch, contentType };
+    }
+    const info = parseSeriesInfo(ch.title);
+    return {
+        ...ch,
+        contentType,
+        seriesName: info ? info.seriesName : (ch.title || '').trim(),
+        season: info ? info.season : null,
+        episode: info ? info.episode : null
+    };
+}
 let castStatusTimer = null;
 let currentPlaylistIndex = -1;
 
@@ -404,7 +458,15 @@ function parseM3U(m3uContent) {
 
         if (line.startsWith('http://') || line.startsWith('https://') || line.startsWith('rtmp://') || line.startsWith('udp://')) {
             currentChannel.url = line;
-            channels.push({ ...currentChannel, order: channels.length });
+            const contentType = detectContentType(line);
+            const extra = { contentType };
+            if (contentType === 'series') {
+                const info = parseSeriesInfo(currentChannel.title);
+                extra.seriesName = info ? info.seriesName : (currentChannel.title || '').trim();
+                extra.season = info ? info.season : null;
+                extra.episode = info ? info.episode : null;
+            }
+            channels.push({ ...currentChannel, ...extra, order: channels.length });
             currentChannel = null;
         }
     }
@@ -705,10 +767,14 @@ window.updateOnlinePlaylist = async (index, event) => {
 window.loadPlaylist = (index) => {
     if (!playlists[index]) return;
     currentPlaylistIndex = index;
-    activeChannels = playlists[index].channels || [];
+    // Eski kaydedilmiş listelerde contentType/seriesName alanları olmayabilir; eksikse tamamla.
+    activeChannels = (playlists[index].channels || []).map(ensureChannelMeta);
     categories = new Set();
     activeChannels.forEach(ch => categories.add((ch.category || 'Diğer').trim()));
     selectedCategory = '';
+    selectedContentType = '';
+    selectedSeries = '';
+    selectedSeason = '';
 
     showToast(`"${playlists[index].name}" yüklendi.`);
     filterAndRenderChannels();
@@ -721,37 +787,220 @@ window.loadPlaylist = (index) => {
 
 dom.searchChannel.addEventListener('input', debounce(filterAndRenderChannels, 300));
 dom.btnBackCategories.addEventListener('click', () => {
+    if (dom.searchChannel.value.trim()) {
+        dom.searchChannel.value = '';
+        filterAndRenderChannels();
+        return;
+    }
+    if (selectedContentType === 'series' && selectedSeason) {
+        selectedSeason = '';
+        filterAndRenderChannels();
+        return;
+    }
     selectedCategory = '';
-    dom.searchChannel.value = '';
+    selectedSeries = '';
+    selectedSeason = '';
     filterAndRenderChannels();
 });
 
 function filterAndRenderChannels() {
     const search = dom.searchChannel.value.toLowerCase().trim();
 
-    if (!selectedCategory && !search) {
-        dom.categoryList.classList.remove('hidden');
-        dom.channelPanel.classList.add('hidden');
-        renderCategories();
-        return;
+    if (!search) {
+        // Seviye 1: İçerik türü seçilmemiş -> Canlı Yayın / Film / Dizi / Diğer
+        if (!selectedContentType) {
+            dom.categoryList.classList.remove('hidden');
+            dom.channelPanel.classList.add('hidden');
+            renderContentTypes();
+            return;
+        }
+        // Seviye 2: Tür seçili, kategori seçilmemiş -> o türün kategorileri
+        if (!selectedCategory) {
+            dom.categoryList.classList.remove('hidden');
+            dom.channelPanel.classList.add('hidden');
+            renderCategories();
+            return;
+        }
+        if (selectedContentType === 'series') {
+            // Seviye 3: Kategori seçili, dizi seçilmemiş -> o kategorideki diziler
+            if (!selectedSeries) {
+                dom.categoryList.classList.remove('hidden');
+                dom.channelPanel.classList.add('hidden');
+                renderSeriesList();
+                return;
+            }
+            // Seviye 4: Dizi seçili, sezon seçilmemiş -> sezonlar
+            if (!selectedSeason) {
+                dom.categoryList.classList.remove('hidden');
+                dom.channelPanel.classList.add('hidden');
+                renderSeasonsList();
+                return;
+            }
+        }
     }
 
+    // Son seviye: bölüm/kanal listesi (kategori/sezon seçili veya arama yapılıyor)
     dom.categoryList.classList.add('hidden');
     dom.channelPanel.classList.remove('hidden');
 
     const filtered = activeChannels
         .filter(ch => {
+            const typeMatch = !selectedContentType || ch.contentType === selectedContentType;
             const categoryMatch = !selectedCategory || (ch.category || 'Diğer').trim() === selectedCategory;
+            let seriesMatch = true;
+            let seasonMatch = true;
+            if (selectedContentType === 'series') {
+                seriesMatch = !selectedSeries || (ch.seriesName || ch.title) === selectedSeries;
+                if (selectedSeason) {
+                    seasonMatch = selectedSeason === '__none__'
+                        ? (ch.season === null || ch.season === undefined)
+                        : String(ch.season) === String(selectedSeason);
+                }
+            }
             const searchMatch = !search || ch.title.toLowerCase().includes(search);
-            return categoryMatch && searchMatch;
+            return typeMatch && categoryMatch && seriesMatch && seasonMatch && searchMatch;
         })
-        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+        .sort((a, b) => {
+            if (selectedContentType === 'series' && selectedSeason && !search) {
+                return (a.episode ?? 0) - (b.episode ?? 0);
+            }
+            return (a.order ?? 0) - (b.order ?? 0);
+        });
 
     dom.channelCount.textContent = `${filtered.length} Kanal`;
     renderChannelList(filtered);
 }
 
-function renderCategories() {
+// Seçili kategorideki dizileri listeler (yalnızca 'series' türü için)
+function renderSeriesList() {
+    dom.categoryList.innerHTML = '';
+    const frag = document.createDocumentFragment();
+
+    const backBtn = document.createElement('button');
+    backBtn.type = 'button';
+    backBtn.className = 'w-full text-left text-sm text-[#89b4fa] hover:text-[#cdd6f4] flex items-center gap-2 py-2 px-1 mb-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#89b4fa] rounded';
+    backBtn.innerHTML = `← Kategoriler <span class="text-[#a6adc8]">(${escapeHtml(selectedCategory)})</span>`;
+    backBtn.onclick = () => {
+        selectedCategory = '';
+        selectedSeries = '';
+        selectedSeason = '';
+        filterAndRenderChannels();
+    };
+    frag.appendChild(backBtn);
+
+    const catChannels = activeChannels.filter(ch => ch.contentType === 'series' && (ch.category || 'Diğer').trim() === selectedCategory);
+
+    if (!catChannels.length) {
+        dom.channelCount.textContent = '0 Dizi';
+        const empty = document.createElement('div');
+        empty.className = 'text-center text-sm text-[#a6adc8] py-8';
+        empty.textContent = 'Bu kategoride dizi yok.';
+        frag.appendChild(empty);
+        dom.categoryList.appendChild(frag);
+        return;
+    }
+
+    const seriesCounts = new Map();
+    catChannels.forEach(ch => {
+        const name = ch.seriesName || ch.title;
+        seriesCounts.set(name, (seriesCounts.get(name) || 0) + 1);
+    });
+    const seriesNames = Array.from(seriesCounts.keys()).sort((a, b) => a.localeCompare(b, 'tr'));
+    dom.channelCount.textContent = `${seriesNames.length} Dizi`;
+
+    seriesNames.forEach(name => {
+        const count = seriesCounts.get(name);
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.title = name;
+        button.setAttribute('aria-label', `${name} dizisi, ${count} bölüm`);
+        button.className = 'w-full text-left p-3 rounded bg-[#1e1e2e] hover:bg-[#313244] border border-[#313244] hover:border-[#89b4fa] transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#89b4fa]';
+        button.innerHTML = `
+            <div class="flex items-center justify-between gap-2">
+                <span class="font-semibold text-[#cdd6f4] truncate">${escapeHtml(name)}</span>
+                <span class="text-[10px] bg-[#313244] px-2 py-1 rounded text-[#a6adc8]">${count} bölüm</span>
+            </div>
+        `;
+        button.onclick = () => {
+            selectedSeries = name;
+            selectedSeason = '';
+            filterAndRenderChannels();
+        };
+        frag.appendChild(button);
+    });
+
+    dom.categoryList.appendChild(frag);
+}
+
+// Seçili dizinin sezonlarını listeler
+function renderSeasonsList() {
+    dom.categoryList.innerHTML = '';
+    const frag = document.createDocumentFragment();
+
+    const backBtn = document.createElement('button');
+    backBtn.type = 'button';
+    backBtn.className = 'w-full text-left text-sm text-[#89b4fa] hover:text-[#cdd6f4] flex items-center gap-2 py-2 px-1 mb-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#89b4fa] rounded';
+    backBtn.innerHTML = `← Diziler <span class="text-[#a6adc8]">(${escapeHtml(selectedSeries)})</span>`;
+    backBtn.onclick = () => {
+        selectedSeries = '';
+        selectedSeason = '';
+        filterAndRenderChannels();
+    };
+    frag.appendChild(backBtn);
+
+    const seriesChannels = activeChannels.filter(ch =>
+        ch.contentType === 'series' &&
+        (ch.category || 'Diğer').trim() === selectedCategory &&
+        (ch.seriesName || ch.title) === selectedSeries
+    );
+
+    if (!seriesChannels.length) {
+        dom.channelCount.textContent = '0 Sezon';
+        const empty = document.createElement('div');
+        empty.className = 'text-center text-sm text-[#a6adc8] py-8';
+        empty.textContent = 'Bu dizide bölüm yok.';
+        frag.appendChild(empty);
+        dom.categoryList.appendChild(frag);
+        return;
+    }
+
+    const seasonCounts = new Map();
+    seriesChannels.forEach(ch => {
+        const key = (ch.season === null || ch.season === undefined) ? '__none__' : String(ch.season);
+        seasonCounts.set(key, (seasonCounts.get(key) || 0) + 1);
+    });
+    const seasonKeys = Array.from(seasonCounts.keys()).sort((a, b) => {
+        if (a === '__none__') return 1;
+        if (b === '__none__') return -1;
+        return Number(a) - Number(b);
+    });
+    dom.channelCount.textContent = `${seasonKeys.length} Sezon`;
+
+    seasonKeys.forEach(key => {
+        const count = seasonCounts.get(key);
+        const label = key === '__none__' ? 'Bölümler' : `Sezon ${key}`;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.title = label;
+        button.setAttribute('aria-label', `${label}, ${count} bölüm`);
+        button.className = 'w-full text-left p-3 rounded bg-[#1e1e2e] hover:bg-[#313244] border border-[#313244] hover:border-[#89b4fa] transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#89b4fa]';
+        button.innerHTML = `
+            <div class="flex items-center justify-between gap-2">
+                <span class="font-semibold text-[#cdd6f4] truncate">${escapeHtml(label)}</span>
+                <span class="text-[10px] bg-[#313244] px-2 py-1 rounded text-[#a6adc8]">${count} bölüm</span>
+            </div>
+        `;
+        button.onclick = () => {
+            selectedSeason = key;
+            filterAndRenderChannels();
+        };
+        frag.appendChild(button);
+    });
+
+    dom.categoryList.appendChild(frag);
+}
+
+function renderContentTypes() {
     dom.categoryList.innerHTML = '';
     if (!activeChannels.length) {
         dom.channelCount.textContent = '0 Kategori';
@@ -759,12 +1008,78 @@ function renderCategories() {
         return;
     }
 
-    const categoryItems = Array.from(categories);
-    dom.channelCount.textContent = `${categoryItems.length} Kategori`;
+    const frag = document.createDocumentFragment();
+    let visibleTypes = 0;
+
+    CONTENT_TYPE_ORDER.forEach(type => {
+        const count = activeChannels.filter(ch => ch.contentType === type).length;
+        if (!count) return;
+        visibleTypes++;
+
+        const meta = CONTENT_TYPE_META[type];
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.title = meta.label;
+        button.setAttribute('aria-label', `${meta.label}, ${count} kanal`);
+        button.className = 'w-full text-left p-3 rounded bg-[#1e1e2e] hover:bg-[#313244] border border-[#313244] hover:border-[#89b4fa] transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#89b4fa]';
+        button.innerHTML = `
+            <div class="flex items-center justify-between gap-2">
+                <span class="font-semibold text-[#cdd6f4] truncate flex items-center gap-2"><span aria-hidden="true">${meta.icon}</span>${escapeHtml(meta.label)}</span>
+                <span class="text-[10px] bg-[#313244] px-2 py-1 rounded text-[#a6adc8]">${count} kanal</span>
+            </div>
+        `;
+        button.onclick = () => {
+            selectedContentType = type;
+            selectedCategory = '';
+            selectedSeries = '';
+            selectedSeason = '';
+            filterAndRenderChannels();
+        };
+        frag.appendChild(button);
+    });
+
+    dom.channelCount.textContent = `${visibleTypes} Tür`;
+    dom.categoryList.appendChild(frag);
+}
+
+function renderCategories() {
+    dom.categoryList.innerHTML = '';
 
     const frag = document.createDocumentFragment();
+
+    // Üstte: içerik türleri ekranına dönüş
+    const meta = CONTENT_TYPE_META[selectedContentType] || CONTENT_TYPE_META.other;
+    const backBtn = document.createElement('button');
+    backBtn.type = 'button';
+    backBtn.className = 'w-full text-left text-sm text-[#89b4fa] hover:text-[#cdd6f4] flex items-center gap-2 py-2 px-1 mb-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#89b4fa] rounded';
+    backBtn.innerHTML = `← İçerik Türleri <span class="text-[#a6adc8]">(${escapeHtml(meta.label)})</span>`;
+    backBtn.onclick = () => {
+        selectedContentType = '';
+        selectedSeries = '';
+        selectedSeason = '';
+        filterAndRenderChannels();
+    };
+    frag.appendChild(backBtn);
+
+    const typeChannels = activeChannels.filter(ch => ch.contentType === selectedContentType);
+
+    if (!typeChannels.length) {
+        dom.channelCount.textContent = '0 Kategori';
+        const empty = document.createElement('div');
+        empty.className = 'text-center text-sm text-[#a6adc8] py-8';
+        empty.textContent = 'Bu türde kanal yok.';
+        frag.appendChild(empty);
+        dom.categoryList.appendChild(frag);
+        return;
+    }
+
+    const categorySet = new Set();
+    typeChannels.forEach(ch => categorySet.add((ch.category || 'Diğer').trim()));
+    const categoryItems = Array.from(categorySet);
+    dom.channelCount.textContent = `${categoryItems.length} Kategori`;
+
     categoryItems.forEach(cat => {
-        const count = activeChannels.filter(ch => (ch.category || 'Diğer').trim() === cat).length;
+        const count = typeChannels.filter(ch => (ch.category || 'Diğer').trim() === cat).length;
         const button = document.createElement('button');
         button.type = 'button';
         button.title = cat;
@@ -778,6 +1093,8 @@ function renderCategories() {
         `;
         button.onclick = () => {
             selectedCategory = cat;
+            selectedSeries = '';
+            selectedSeason = '';
             filterAndRenderChannels();
         };
         frag.appendChild(button);
@@ -804,7 +1121,14 @@ function renderChannelList(channels) {
             ? `<img src="${escapeHtml(ch.logo)}" alt="" class="w-8 h-8 object-cover rounded bg-[#11111b] flex-shrink-0" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:this.dataset.ph,textContent:this.dataset.init}))" data-ph="w-8 h-8 rounded bg-[#313244] flex-shrink-0 flex items-center justify-center text-[#89b4fa] font-bold" data-init="${initial}">`
             : `<div class="w-8 h-8 rounded bg-[#313244] flex-shrink-0 flex items-center justify-center text-[#89b4fa] font-bold">${initial}</div>`;
 
-        button.innerHTML = `${logoHtml}<div class="min-w-0 flex-1 flex flex-col gap-0.5"><span class="font-semibold text-[#cdd6f4] truncate">${escapeHtml(ch.title)}</span><span class="text-[10px] text-[#a6adc8] truncate">${escapeHtml(ch.category)}</span></div>`;
+        const typeMeta = CONTENT_TYPE_META[ch.contentType] || CONTENT_TYPE_META.other;
+        let subtitle = ch.category;
+        if (ch.contentType === 'series' && ch.episode !== null && ch.episode !== undefined) {
+            subtitle = ch.season !== null && ch.season !== undefined
+                ? `Sezon ${ch.season} • Bölüm ${ch.episode}`
+                : `Bölüm ${ch.episode}`;
+        }
+        button.innerHTML = `${logoHtml}<div class="min-w-0 flex-1 flex flex-col gap-0.5"><span class="font-semibold text-[#cdd6f4] truncate">${escapeHtml(ch.title)}</span><span class="text-[10px] text-[#a6adc8] truncate flex items-center gap-1"><span aria-hidden="true">${typeMeta.icon}</span>${escapeHtml(subtitle)}</span></div>`;
         button.addEventListener('click', () => {
             playStream(ch);
             if (window.innerWidth < 768) {
