@@ -819,6 +819,8 @@ function renderChannelList(channels) {
 // --- OYNATICI VE YAYIN BAŞLATMA (CHROMECAST DESTEKLİ) ---
 function playStream(channel, restartCount = 0) {
     const MAX_FULL_RESTART = 2;
+    const MAX_RECOVERY_ATTEMPTS = 4;
+    const RECOVERY_WINDOW_MS = 8000;
     // Karşılama ekranını gizle
     const welcomeScreen = document.getElementById('welcome-screen');
     if (welcomeScreen) welcomeScreen.classList.add('hidden');
@@ -908,6 +910,8 @@ function playStream(channel, restartCount = 0) {
 
     let recoverDecodingErrorDate = null;
     let recoverSwapAudioCodecDate = null;
+    let recoveryAttempts = 0;
+    let recoveryWindowStart = null;
 
     if (isHls && Hls.isSupported()) {
         hlsPlayer.loadSource(url);
@@ -918,85 +922,73 @@ function playStream(channel, restartCount = 0) {
             dom.videoPlayer.play().catch(e => console.warn(e));
         });
         hlsPlayer.on(Hls.Events.ERROR, (event, data) => {
-            // Fatal olmayan hatalar (tekil parça hatası, küçük stall vb.)
-            // normal akışın bir parçasıdır; hls.js bunları kendi içinde
-            // zaten tolere eder. Burada müdahale etmek gereksiz yeniden
-            // senkronizasyona, yani "başlat-duraklat" hissine yol açar.
-            if (!data.fatal) return;
+            if (!data || !data.fatal) return;
+
+            const details = data.details || data.reason || '';
+            const isCodecIssue = playbackErrorUtils?.isCodecRelatedError(details) || playbackErrorUtils?.isCodecRelatedError(data.mimeType || '');
 
             if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-                console.error("Ağ/CORS Hatası:", data);
+                console.error('Ağ/CORS hatası:', data);
                 showPlayerOverlay('Yayın yüklenemedi.', {
                     isError: true,
                     image: channel.logo || '',
                     subtitle: channel.category || 'IPTV'
                 });
-                showToast('Yayın reddedildi (Muhtemelen CORS veya sunucu engeli).', true);
+                showToast('Yayın reddedildi (muhtemelen CORS veya sunucu engeli).', true);
                 hlsPlayer.destroy();
-            } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-                // "bufferAddCodecError": tarayıcının MediaSource Extensions
-                // altyapısı bu ses/video codec'ini HİÇ desteklemiyor demektir
-                // (ör. AAC "Main" profili - mp4a.40.1). Bu, yeniden deneme,
-                // codec swap ya da oynatıcıyı sıfırdan başlatma ile asla
-                // düzelmez; kaynağın kendisi tarayıcı-uyumsuz bir codec
-                // kullanıyor. Boşuna 2 kez tam yeniden başlatmayı deneyip
-                // kullanıcıyı bekletmek yerine anında net bir mesaj veriyoruz.
-                if (data.details === 'bufferAddCodecError') {
-                    console.error("Desteklenmeyen codec, kurtarma denenmeyecek:", data);
-                    showPlayerOverlay('Bu kanalın ses/görüntü formatı tarayıcınız tarafından desteklenmiyor.', {
-                        isError: true,
-                        image: channel.logo || '',
-                        subtitle: channel.category || 'IPTV'
-                    });
-                    showToast(`Desteklenmeyen codec: ${data.mimeType || 'bilinmiyor'}. Bu kanal bu cihazda oynatılamaz.`, true);
-                    hlsPlayer.destroy();
+                return;
+            }
+
+            if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+                if (isCodecIssue) {
+                    console.warn('Codec ile ilgili hatâ, oynatıcıyı anında kapatmak yerine kısa süre deneme sürdürülüyor:', data);
+                }
+
+                const now = Date.now();
+                if (!recoveryWindowStart) recoveryWindowStart = now;
+                if (now - recoveryWindowStart <= RECOVERY_WINDOW_MS) {
+                    recoveryAttempts += 1;
+                } else {
+                    recoveryAttempts = 0;
+                    recoveryWindowStart = now;
+                    recoveryAttempts += 1;
+                }
+
+                if (isCodecIssue && recoveryAttempts <= MAX_RECOVERY_ATTEMPTS) {
+                    if (!recoverDecodingErrorDate || (now - recoverDecodingErrorDate) > 3000) {
+                        recoverDecodingErrorDate = now;
+                        console.warn('Medya hatası: recoverMediaError deneniyor', data);
+                        hlsPlayer.recoverMediaError();
+                    } else if (!recoverSwapAudioCodecDate || (now - recoverSwapAudioCodecDate) > 3000) {
+                        recoverSwapAudioCodecDate = now;
+                        console.warn('Medya hatası tekrarlandı: ses codec değiştiriliyor', data);
+                        hlsPlayer.swapAudioCodec();
+                        hlsPlayer.recoverMediaError();
+                    }
                     return;
                 }
 
-                // hls.js'in resmi önerdiği kademeli kurtarma stratejisi:
-                // bazı IPTV kaynakları yayın ortasında ses codec'ini
-                // değiştirir/bozar (özellikle ffmpeg tabanlı encoder'larda
-                // görülür). Basit bir sayaç yerine zaman damgalı kademeli
-                // deneme, bu tür geçici codec sorunlarını daha çok
-                // toparlayabiliyor - diğer oynatıcıların "sorunsuz"
-                // görünmesinin sebebi genelde bu adımı otomatik yapmaları.
-                const now = Date.now();
-                if (!recoverDecodingErrorDate || (now - recoverDecodingErrorDate) > 3000) {
-                    recoverDecodingErrorDate = now;
-                    console.warn("Medya hatası: kurtarma deneniyor (recoverMediaError)", data);
-                    hlsPlayer.recoverMediaError();
-                } else if (!recoverSwapAudioCodecDate || (now - recoverSwapAudioCodecDate) > 3000) {
-                    recoverSwapAudioCodecDate = now;
-                    console.warn("Medya hatası tekrarlandı: ses codec'i değiştirilip tekrar deneniyor", data);
-                    hlsPlayer.swapAudioCodec();
-                    hlsPlayer.recoverMediaError();
-                } else {
-                    // Hafif kurtarma (recoverMediaError / swapAudioCodec)
-                    // yetmedi - bu genelde MediaSource/SourceBuffer
-                    // durumunun kısmen bozulduğu (ör. "TrackRemovedError")
-                    // anlamına gelir. Eski her şeyi taşımadan, kanalı
-                    // sıfırdan seçmiş gibi TAMAMEN yeni bir oynatıcı
-                    // örneğiyle yeniden başlatıyoruz.
-                    if (restartCount < MAX_FULL_RESTART) {
-                        console.warn(`Medya hatası çözülemedi, oynatıcı sıfırdan başlatılıyor (deneme ${restartCount + 1}/${MAX_FULL_RESTART})`, data);
-                        showToast('Yayın yeniden başlatılıyor…');
-                        hlsPlayer.destroy();
-                        hlsPlayer = null;
-                        playStream(channel, restartCount + 1);
-                    } else {
-                        console.error("Medya hatası çözülemedi, oynatıcı durduruluyor:", data);
-                        showPlayerOverlay('Yayın sürekli hata veriyor.', {
-                            isError: true,
-                            image: channel.logo || '',
-                            subtitle: channel.category || 'IPTV'
-                        });
-                        showToast('Yayın kararsız (codec sorunu olabilir), lütfen tekrar deneyin.', true);
-                        hlsPlayer.destroy();
-                    }
+                if (restartCount < MAX_FULL_RESTART) {
+                    console.warn(`Medya hatası çözülemedi, oynatıcı sıfırdan başlatılıyor (deneme ${restartCount + 1}/${MAX_FULL_RESTART})`, data);
+                    showToast('Yayın yeniden başlatılıyor…');
+                    hlsPlayer.destroy();
+                    hlsPlayer = null;
+                    playStream(channel, restartCount + 1);
+                    return;
                 }
-            } else {
+
+                console.error('Medya hatası çözülemedi, oynatıcı durduruluyor:', data);
+                showPlayerOverlay('Yayın sürekli hata veriyor.', {
+                    isError: true,
+                    image: channel.logo || '',
+                    subtitle: channel.category || 'IPTV'
+                });
+                showToast('Yayın kararsız (codec sorunu olabilir), lütfen tekrar deneyin.', true);
                 hlsPlayer.destroy();
+                return;
             }
+
+            hlsPlayer.destroy();
         });
     } else {
         dom.videoPlayer.src = url;
