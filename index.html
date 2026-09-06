@@ -25,6 +25,9 @@
             border-radius: 0;
             border: none;
         }
+        #disclaimer-modal[hidden] {
+            display: none !important;
+        }
     </style>
 </head>
 <body class="bg-[#11111b] text-[#cdd6f4] h-screen flex flex-col overflow-hidden font-sans">
@@ -71,6 +74,11 @@
                     <h2 class="text-md font-semibold text-[#f5c2e7]">Oynatma Listelerim</h2>
                 </div>
                 <div class="flex-1 overflow-y-auto px-4 pb-4 space-y-2" id="saved-playlists"></div>
+                <div class="border-t border-[#313244] p-3">
+                    <button id="btn-disclaimer-link" type="button" class="text-[10px] sm:text-[11px] text-[#a6adc8] hover:text-[#f5c2e7] underline underline-offset-2 decoration-dotted transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#cba6f7] rounded">
+                        ⚠️ Yasal Uyarı
+                    </button>
+                </div>
             </div>
         </aside>
 
@@ -124,6 +132,29 @@
     </main>
 
     <div id="toast" role="status" aria-live="polite" class="fixed bottom-4 left-4 bg-[#313244] text-[#cdd6f4] px-4 py-2 rounded-lg shadow-lg border border-[#45475a] opacity-0 pointer-events-none transition-opacity duration-300 z-50 text-sm"></div>
+
+    <div id="disclaimer-modal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm px-4" hidden>
+        <div class="w-full max-w-lg rounded-2xl border border-[#313244] bg-[#181825] shadow-2xl">
+            <div class="p-5 sm:p-6">
+                <div class="flex items-start gap-3">
+                    <div class="text-2xl" aria-hidden="true">⚠️</div>
+                    <div>
+                        <h3 class="text-lg font-semibold text-[#f5c2e7] mb-2">Yasal Uyarı</h3>
+                        <p class="text-sm leading-6 text-[#a6adc8]">
+                            Bu uygulama, kullanıcı tarafından sağlanan oynatma listeleri, URL'ler ve içerik kaynaklarını oynatır.
+                            Kullanıcı, eriştiği içeriklerin lisanslı, yasal ve yetkili olduğundan sorumludur.
+                            Geliştirici, üçüncü taraf içeriklerin doğruluğu, lisansı, kalitesi veya güvenliği konusunda sorumluluk kabul etmez.
+                        </p>
+                    </div>
+                </div>
+            </div>
+            <div class="flex justify-end border-t border-[#313244] bg-[#11111b]/60 px-5 py-4">
+                <button id="btn-disclaimer-close" class="bg-[#cba6f7] hover:bg-[#f5c2e7] text-[#11111b] font-semibold px-4 py-2 rounded-lg transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#cba6f7] focus-visible:ring-offset-2 focus-visible:ring-offset-[#181825]">
+                    Kapat
+                </button>
+            </div>
+        </div>
+    </div>
 
     <dialog id="app-dialog" class="bg-transparent p-0 backdrop:bg-black/60 backdrop:backdrop-blur-sm">
         <form method="dialog" id="app-dialog-form" class="w-[90vw] max-w-sm bg-[#181825] border border-[#313244] rounded-xl shadow-2xl p-5 text-[#cdd6f4]">

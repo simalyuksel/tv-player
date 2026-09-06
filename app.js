@@ -118,12 +118,61 @@ const dom = {
 // --- BAŞLANGIÇ İŞLEMLERİ ---
 document.addEventListener('DOMContentLoaded', async () => {
     initPlayer();
+    initDisclaimerModal();
     loadWatchedState();
     playlists = await loadPlaylistsFromStorage();
     renderPlaylists();
     setupEventListeners();
     updateLayout();
 });
+
+function initDisclaimerModal() {
+    const storageKey = 'tv_player_disclaimer_accepted';
+    const modal = document.getElementById('disclaimer-modal');
+    const closeButton = document.getElementById('btn-disclaimer-close');
+    const disclaimerLink = document.getElementById('btn-disclaimer-link');
+
+    if (!modal || !closeButton || !disclaimerLink) return;
+
+    const setDisclaimerState = (visible) => {
+        if (visible) {
+            modal.removeAttribute('hidden');
+            modal.style.display = 'flex';
+        } else {
+            modal.setAttribute('hidden', 'hidden');
+            modal.style.display = 'none';
+        }
+    };
+
+    const hasAccepted = localStorage.getItem(storageKey) === 'true';
+
+    if (hasAccepted) {
+        setDisclaimerState(false);
+    } else {
+        setDisclaimerState(true);
+    }
+
+    const dismissDisclaimer = () => {
+        try {
+            localStorage.setItem(storageKey, 'true');
+        } catch (error) {
+            console.warn('Disclaimer state could not be saved:', error);
+        }
+        setDisclaimerState(false);
+    };
+
+    disclaimerLink.addEventListener('click', () => {
+        setDisclaimerState(true);
+    });
+
+    closeButton.addEventListener('click', dismissDisclaimer);
+
+    document.addEventListener('keydown', (event) => {
+        if (!modal.hidden && (event.key === 'Escape' || event.key === 'Enter')) {
+            dismissDisclaimer();
+        }
+    });
+}
 
 function initPlayer() {
     if (Hls.isSupported()) {
