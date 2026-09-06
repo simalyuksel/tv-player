@@ -118,6 +118,7 @@ const dom = {
 // --- BAŞLANGIÇ İŞLEMLERİ ---
 document.addEventListener('DOMContentLoaded', async () => {
     initPlayer();
+    loadWatchedState();
     playlists = await loadPlaylistsFromStorage();
     renderPlaylists();
     setupEventListeners();
@@ -199,6 +200,61 @@ function escapeHtml(value) {
         .replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;')
         .replace(/'/g, '&#39;');
+}
+
+// --- İZLENME DURUMU (Netflix benzeri "kaldığın yer" takibi) ---
+const WATCHED_STORAGE_KEY = 'iptv_watched_episodes';
+let watchedEpisodes = {};     // { [channelUrl]: watchedAtTimestamp }
+let lastWatchedBySeries = {}; // { [seriesKey]: channelUrl } -> o dizide en son izlenen bölüm
+
+// Bir bölümü aynı dizinin diğer sezon/bölümlerinden ayırt etmek için anahtar üretir
+function seriesKey(ch) {
+    return `${(ch.category || 'Diğer').trim()}::${ch.seriesName || ch.title}`;
+}
+
+function loadWatchedState() {
+    try {
+        const raw = localStorage.getItem(WATCHED_STORAGE_KEY);
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            watchedEpisodes = parsed.watched || {};
+            lastWatchedBySeries = parsed.lastBySeries || {};
+        }
+    } catch (e) {}
+}
+
+function saveWatchedState() {
+    try {
+        localStorage.setItem(WATCHED_STORAGE_KEY, JSON.stringify({
+            watched: watchedEpisodes,
+            lastBySeries: lastWatchedBySeries
+        }));
+    } catch (e) {}
+}
+
+function isEpisodeWatched(ch) {
+    return ch.contentType === 'series' && !!watchedEpisodes[ch.url];
+}
+
+// Bu bölüm, kullanıcının o dizide en son bıraktığı yer mi?
+function isContinueEpisode(ch) {
+    return ch.contentType === 'series' && lastWatchedBySeries[seriesKey(ch)] === ch.url;
+}
+
+function markEpisodeWatched(ch) {
+    if (!ch || ch.contentType !== 'series' || !ch.url) return;
+    watchedEpisodes[ch.url] = Date.now();
+    lastWatchedBySeries[seriesKey(ch)] = ch.url;
+    saveWatchedState();
+    refreshChannelListWatchedState();
+}
+
+// Bölüm listesi zaten ekrandaysa, kaydırma konumunu koruyarak rozetleri günceller
+function refreshChannelListWatchedState() {
+    if (!dom.channelPanel || dom.channelPanel.classList.contains('hidden')) return;
+    const scrollTop = dom.channelList ? dom.channelList.scrollTop : 0;
+    filterAndRenderChannels();
+    if (dom.channelList) dom.channelList.scrollTop = scrollTop;
 }
 
 // --- ERİŞİLEBİLİR MODAL (prompt/confirm yerine) ---
@@ -910,16 +966,33 @@ function renderSeriesList() {
 
     seriesNames.forEach(name => {
         const count = seriesCounts.get(name);
+        const episodesOfSeries = catChannels.filter(ch => (ch.seriesName || ch.title) === name);
+        const watchedCount = episodesOfSeries.filter(ch => isEpisodeWatched(ch)).length;
+        const hasContinue = episodesOfSeries.some(ch => isContinueEpisode(ch));
+        const watchedPercent = count > 0 ? Math.round((watchedCount / count) * 100) : 0;
+
         const button = document.createElement('button');
         button.type = 'button';
         button.title = name;
-        button.setAttribute('aria-label', `${name} dizisi, ${count} bölüm`);
-        button.className = 'w-full text-left p-3 rounded bg-[#1e1e2e] hover:bg-[#313244] border border-[#313244] hover:border-[#89b4fa] transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#89b4fa]';
+        button.setAttribute('aria-label', `${name} dizisi, ${count} bölüm${watchedCount ? `, ${watchedCount} izlendi` : ''}`);
+        button.className = 'w-full text-left p-3 rounded bg-[#1e1e2e] hover:bg-[#313244] border transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#89b4fa] ' +
+            (hasContinue ? 'border-[#a6e3a1] hover:border-[#a6e3a1]' : 'border-[#313244] hover:border-[#89b4fa]');
+
+        const progressBar = watchedCount > 0
+            ? `<div class="mt-2 h-1 w-full rounded-full bg-[#313244] overflow-hidden"><div class="h-full rounded-full ${watchedPercent >= 100 ? 'bg-[#89b4fa]' : 'bg-[#a6e3a1]'}" style="width:${watchedPercent}%"></div></div>`
+            : '';
+        const statusLabel = hasContinue
+            ? `<span class="text-[9px] font-bold text-[#11111b] bg-[#a6e3a1] px-1.5 py-0.5 rounded-full flex-shrink-0">▶ KALDIĞIN YER</span>`
+            : (watchedCount > 0
+                ? `<span class="text-[10px] text-[#a6adc8] flex-shrink-0">${watchedCount}/${count} izlendi</span>`
+                : `<span class="text-[10px] bg-[#313244] px-2 py-1 rounded text-[#a6adc8] flex-shrink-0">${count} bölüm</span>`);
+
         button.innerHTML = `
             <div class="flex items-center justify-between gap-2">
                 <span class="font-semibold text-[#cdd6f4] truncate">${escapeHtml(name)}</span>
-                <span class="text-[10px] bg-[#313244] px-2 py-1 rounded text-[#a6adc8]">${count} bölüm</span>
+                ${statusLabel}
             </div>
+            ${progressBar}
         `;
         button.onclick = () => {
             selectedSeries = name;
@@ -979,15 +1052,28 @@ function renderSeasonsList() {
     seasonKeys.forEach(key => {
         const count = seasonCounts.get(key);
         const label = key === '__none__' ? 'Bölümler' : `Sezon ${key}`;
+        const episodesOfSeason = seriesChannels.filter(ch => {
+            const chKey = (ch.season === null || ch.season === undefined) ? '__none__' : String(ch.season);
+            return chKey === key;
+        });
+        const watchedCount = episodesOfSeason.filter(ch => isEpisodeWatched(ch)).length;
+        const hasContinue = episodesOfSeason.some(ch => isContinueEpisode(ch));
+
         const button = document.createElement('button');
         button.type = 'button';
         button.title = label;
-        button.setAttribute('aria-label', `${label}, ${count} bölüm`);
-        button.className = 'w-full text-left p-3 rounded bg-[#1e1e2e] hover:bg-[#313244] border border-[#313244] hover:border-[#89b4fa] transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#89b4fa]';
+        button.setAttribute('aria-label', `${label}, ${count} bölüm${watchedCount ? `, ${watchedCount} izlendi` : ''}`);
+        button.className = 'w-full text-left p-3 rounded bg-[#1e1e2e] hover:bg-[#313244] border transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#89b4fa] ' +
+            (hasContinue ? 'border-[#a6e3a1] hover:border-[#a6e3a1]' : 'border-[#313244] hover:border-[#89b4fa]');
+        const statusLabel = hasContinue
+            ? `<span class="text-[9px] font-bold text-[#11111b] bg-[#a6e3a1] px-1.5 py-0.5 rounded-full flex-shrink-0">▶ KALDIĞIN YER</span>`
+            : (watchedCount > 0
+                ? `<span class="text-[10px] text-[#a6adc8] flex-shrink-0">${watchedCount}/${count} izlendi</span>`
+                : `<span class="text-[10px] bg-[#313244] px-2 py-1 rounded text-[#a6adc8] flex-shrink-0">${count} bölüm</span>`);
         button.innerHTML = `
             <div class="flex items-center justify-between gap-2">
                 <span class="font-semibold text-[#cdd6f4] truncate">${escapeHtml(label)}</span>
-                <span class="text-[10px] bg-[#313244] px-2 py-1 rounded text-[#a6adc8]">${count} bölüm</span>
+                ${statusLabel}
             </div>
         `;
         button.onclick = () => {
@@ -1109,11 +1195,15 @@ function renderChannelList(channels) {
 
     const frag = document.createDocumentFragment();
     channels.forEach(ch => {
+        const watched = isEpisodeWatched(ch);
+        const isContinue = isContinueEpisode(ch);
+
         const button = document.createElement('button');
         button.type = 'button';
-        button.className = "w-full p-2 rounded text-xs bg-[#1e1e2e] hover:bg-[#313244] hover:text-[#89b4fa] transition cursor-pointer flex items-start gap-2 border-l-2 border-transparent hover:border-[#89b4fa] text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[#89b4fa]";
+        button.className = "w-full p-2 rounded text-xs bg-[#1e1e2e] hover:bg-[#313244] hover:text-[#89b4fa] transition cursor-pointer flex items-center gap-2 border-l-2 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-[#89b4fa] " +
+            (isContinue ? 'border-[#a6e3a1]' : (watched ? 'border-transparent opacity-70' : 'border-transparent'));
         button.title = ch.title;
-        button.setAttribute('aria-label', `${ch.title} kanalını oynat`);
+        button.setAttribute('aria-label', `${ch.title} kanalını oynat${watched ? ' (izlendi)' : ''}${isContinue ? ' (kaldığın yer)' : ''}`);
 
         // Logo veya kırık logo durumunda baş harf placeholder'ı
         const initial = escapeHtml((ch.title || '?').trim().charAt(0).toUpperCase() || '?');
@@ -1128,7 +1218,15 @@ function renderChannelList(channels) {
                 ? `Sezon ${ch.season} • Bölüm ${ch.episode}`
                 : `Bölüm ${ch.episode}`;
         }
-        button.innerHTML = `${logoHtml}<div class="min-w-0 flex-1 flex flex-col gap-0.5"><span class="font-semibold text-[#cdd6f4] truncate">${escapeHtml(ch.title)}</span><span class="text-[10px] text-[#a6adc8] truncate flex items-center gap-1"><span aria-hidden="true">${typeMeta.icon}</span>${escapeHtml(subtitle)}</span></div>`;
+
+        let watchedBadge = '';
+        if (isContinue) {
+            watchedBadge = `<span class="ml-auto flex-shrink-0 text-[9px] font-bold text-[#11111b] bg-[#a6e3a1] px-1.5 py-0.5 rounded-full whitespace-nowrap">▶ KALDIĞIN YER</span>`;
+        } else if (watched) {
+            watchedBadge = `<span class="ml-auto flex-shrink-0 text-[#a6e3a1]" title="İzlendi" aria-hidden="true">✓</span>`;
+        }
+
+        button.innerHTML = `${logoHtml}<div class="min-w-0 flex-1 flex flex-col gap-0.5"><span class="font-semibold text-[#cdd6f4] truncate">${escapeHtml(ch.title)}</span><span class="text-[10px] text-[#a6adc8] truncate flex items-center gap-1"><span aria-hidden="true">${typeMeta.icon}</span>${escapeHtml(subtitle)}</span></div>${watchedBadge}`;
         button.addEventListener('click', () => {
             playStream(ch);
             if (window.innerWidth < 768) {
@@ -1153,6 +1251,11 @@ function playStream(channel, restartCount = 0) {
         image: channel.logo || '',
         subtitle: channel.category || 'IPTV'
     });
+
+    // Dizi bölümüyse "izlendi" olarak işaretle ve bölüm listesindeki rozetleri güncelle
+    if (restartCount === 0) {
+        markEpisodeWatched(channel);
+    }
 
     let url = (channel.url || '').trim();
     if (!url) return showToast('Bu kanalın oynatma URLsi yok.', true);
